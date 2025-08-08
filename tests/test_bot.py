@@ -26,7 +26,8 @@ async def test_cmd_start(message_mock):
     """Тест обработчика команды /start"""
     await cmd_start(message_mock)
     message_mock.answer.assert_called_once()
-    assert "ассистент компании" in message_mock.answer.call_args[0][0]
+    # Ожидаем приветствие в стиле SnapSplain
+    assert "SnapSplain" in message_mock.answer.call_args[0][0]
 
 
 @pytest.mark.asyncio

@@ -32,8 +32,12 @@ async def handle_start_command(message: types.Message, style_badge: str = None) 
     # Очищаем предыдущую историю диалога
     clear_dialog_history(chat_id)
     
-    # Создаем специальный промпт для приветствия
-    greeting_prompt = f"Пользователь {user_name} только что запустил бота. Поприветствуй его, представься как ассистент компании ООО \"ТехноСервис\", кратко расскажи о компании и спроси, чем можешь помочь. Ответ должен быть дружелюбным и профессиональным."
+    # Создаем специальный промпт для приветствия (SnapSplain)
+    greeting_prompt = (
+        f"Пользователь {user_name} только что запустил бота SnapSplain. "
+        f"Поприветствуй, коротко объясни назначение: по текстовому вопросу даю краткие ответы о местах/объектах/блюдах. "
+        f"Спроси, чем помочь. Ответ — очень кратко, без рекламы."
+    )
     
     # Создаем сообщения для LLM
     messages = create_messages_for_llm(greeting_prompt)
@@ -45,9 +49,7 @@ async def handle_start_command(message: types.Message, style_badge: str = None) 
         # Добавляем кликабельные ссылки в ответ
         formatted_response = add_clickable_links(response)
         
-        # Добавляем метку стиля, если она предоставлена
-        if style_badge:
-            formatted_response = f"{style_badge}\n\n{formatted_response}"
+        # Метки стиля не используются
             
         # Отправляем приветственное сообщение с поддержкой HTML-форматирования
         await message.answer(formatted_response, parse_mode="HTML")
@@ -57,18 +59,15 @@ async def handle_start_command(message: types.Message, style_badge: str = None) 
         
         logger.info(f"Отправлено приветственное сообщение пользователю {user_id}")
     else:
-        # В случае ошибки отправляем стандартное приветствие с кликабельной ссылкой
-        website_link = hlink("нашем сайте", "https://technoservice.ru")
-        default_greeting = f"Здравствуйте, {user_name}! Я ассистент компании ООО \"ТехноСервис\". Мы специализируемся на IT-консалтинге и разработке программного обеспечения. Более подробную информацию о наших услугах вы можете узнать на {website_link}. Чем я могу вам помочь?"
+        # В случае ошибки отправляем стандартное приветствие
+        default_greeting = f"Здравствуйте, {user_name}! Я SnapSplain — кратко отвечаю про места/объекты/блюда. Чем помочь?"
         
-        # Добавляем метку стиля, если она предоставлена
-        if style_badge:
-            default_greeting = f"{style_badge}\n\n{default_greeting}"
+        # Метки стиля не используются
             
         await message.answer(default_greeting, parse_mode="HTML")
         
         # Сохраняем стандартное приветствие в историю (без HTML-тегов)
-        add_message(chat_id, "assistant", f"Здравствуйте, {user_name}! Я ассистент компании ООО \"ТехноСервис\". Мы специализируемся на IT-консалтинге и разработке программного обеспечения. Более подробную информацию о наших услугах вы можете узнать на нашем сайте. Чем я могу вам помочь?")
+        add_message(chat_id, "assistant", f"Здравствуйте, {user_name}! Я SnapSplain — кратко отвечаю про места/объекты/блюда. Чем помочь?")
         
         logger.error(f"Ошибка при получении приветственного сообщения от LLM для пользователя {user_id}")
 
@@ -103,9 +102,7 @@ async def handle_service_inquiry(message: types.Message, service_type: Optional[
         # Добавляем кликабельные ссылки в ответ
         formatted_response = add_clickable_links(response)
         
-        # Добавляем метку стиля, если она предоставлена
-        if style_badge:
-            formatted_response = f"{style_badge}\n\n{formatted_response}"
+        # Метки стиля не используются
             
         # Отправляем ответ пользователю с поддержкой HTML-форматирования
         await message.answer(formatted_response, parse_mode="HTML")
@@ -119,9 +116,7 @@ async def handle_service_inquiry(message: types.Message, service_type: Optional[
         contact_link = hlink("свяжитесь с менеджером", "https://t.me/manager_technoservice")
         default_response = f"Извините, произошла ошибка. Пожалуйста, уточните ваш вопрос или {contact_link}."
         
-        # Добавляем метку стиля, если она предоставлена
-        if style_badge:
-            default_response = f"{style_badge}\n\n{default_response}"
+        # Метки стиля не используются
             
         await message.answer(default_response, parse_mode="HTML")
         
@@ -184,19 +179,7 @@ def add_clickable_links(text: str) -> str:
         Текст с HTML-разметкой для кликабельных ссылок
     """
     # Словарь с ключевыми словами и соответствующими ссылками
-    link_keywords = {
-        "ООО \"ТехноСервис\"": "https://technoservice.ru",
-        "ТехноСервис": "https://technoservice.ru",
-        "наш сайт": "https://technoservice.ru",
-        "веб-приложений": "https://technoservice.ru/web",
-        "мобильных приложений": "https://technoservice.ru/mobile",
-        "автоматизация бизнес-процессов": "https://technoservice.ru/automation",
-        "IT-консалтинг": "https://technoservice.ru/consulting",
-        "менеджер": "https://t.me/manager_technoservice",
-        "контакты": "https://technoservice.ru/contacts",
-        "+7 (999) 123-45-67": "tel:+79991234567",
-        "info@technoservice.ru": "mailto:info@technoservice.ru"
-    }
+    link_keywords = {}
     
     # Заменяем ключевые слова на кликабельные ссылки
     result = text

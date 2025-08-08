@@ -48,19 +48,8 @@ def create_messages_for_llm(user_message: str, chat_id: Optional[int] = None) ->
     """
     messages = []
     
-    # Определяем стиль ответа на основе сообщения пользователя и его предпочтений
-    if chat_id is not None:
-        from src.styles import load_style_prompt, user_styles
-        
-        # Используем стиль, который уже был определен в bot.py
-        # Это гарантирует, что метка стиля соответствует содержимому ответа
-        style = user_styles.get(chat_id, "normal")
-        
-        # Загружаем системный промпт для определенного стиля
-        system_prompt = load_style_prompt(style)
-    else:
-        # Если chat_id не указан, используем стандартный промпт
-        system_prompt = load_system_prompt()
+    # Загружаем стандартный системный промпт SnapSplain
+    system_prompt = load_system_prompt()
     
     # Добавляем системный промпт
     if system_prompt:

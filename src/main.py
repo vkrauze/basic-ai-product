@@ -9,6 +9,7 @@ import logging
 from dotenv import load_dotenv
 from src.bot import init_bot, start_polling
 from src.llm import init_llm
+from src.memory import init_journal
 
 # Загрузка переменных окружения
 # Сначала проверяем наличие переменных в системном окружении
@@ -50,6 +51,11 @@ async def main() -> None:
     
     # Инициализация LLM клиента
     init_llm(openrouter_api_key)
+    
+    # Инициализация журнала (если указано)
+    journal_db = os.getenv("JOURNAL_DB")
+    if journal_db:
+        init_journal(journal_db)
     
     # Инициализация и запуск бота
     await init_bot(telegram_token)

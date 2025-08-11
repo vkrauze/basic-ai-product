@@ -7,6 +7,7 @@ from typing import Dict, Any
 import logging
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
+from aiogram.types import BotCommand
 import os
 from pathlib import Path
 from io import BytesIO
@@ -23,6 +24,11 @@ from src.memory import (
     set_pending_question,
     get_pending_question,
     clear_pending_question,
+    get_dialog_history,
+    init_journal,
+    save_entry,
+    list_entries,
+    get_entry_media,
 )
 from src.scenarios import handle_start_command, handle_service_inquiry, detect_service_type
 
@@ -44,9 +50,22 @@ async def init_bot(token: str) -> None:
     
     # Регистрация обработчиков (минимальный набор для совместимости с тестами)
     dp.message.register(cmd_start, Command("start"))
+    dp.message.register(cmd_help, Command("help"))
+    dp.message.register(cmd_save, Command("save"))
+    dp.message.register(cmd_journal, Command("journal"))
+    dp.message.register(cmd_clear_journal, Command("clear_journal"))
     dp.message.register(echo)
     
     logger.info("Бот инициализирован")
+
+    # Устанавливаем список команд в меню Telegram
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Запустить бота"),
+        BotCommand(command="help", description="Список команд"),
+        BotCommand(command="save", description="Сохранить в журнал"),
+        BotCommand(command="journal", description="Показать журнал (/journal [page])"),
+        BotCommand(command="clear_journal", description="Очистить журнал (только текущий чат)"),
+    ])
 
 async def cmd_start(message: types.Message) -> None:
     """
@@ -58,6 +77,37 @@ async def cmd_start(message: types.Message) -> None:
     
     # Используем сценарий приветствия
     await handle_start_command(message)
+    
+    # Подсказка по журналу
+    await message.answer("Журнал активен: используйте /save для сохранения текущего ответа и /journal для просмотра.")
+
+
+async def cmd_help(message: types.Message) -> None:
+    """
+    Печатает список поддерживаемых команд.
+    """
+    text = (
+        "/start — запустить бота\n"
+        "/help — список команд\n"
+        "/save — сохранить последнюю пару вопрос/ответ (и фото) в журнал\n"
+        "/journal [page] — показать журнал\n"
+        "/clear_journal — очистить журнал для этого чата"
+    )
+    await message.answer(text)
+
+
+async def cmd_clear_journal(message: types.Message) -> None:
+    """
+    Очищает журнал для текущего чата.
+    """
+    chat_id = message.chat.id
+    try:
+        from src.memory import clear_journal
+        removed = clear_journal(chat_id)
+        await message.answer(f"Удалено записей: {removed}")
+    except Exception as e:
+        logger.error(f"Ошибка очистки журнала: {e}")
+        await message.answer("Не удалось очистить журнал.")
 
 async def echo(message: types.Message) -> None:
     """
@@ -207,6 +257,9 @@ async def handle_photo(message: types.Message) -> None:
         else:
             question = build_vision_question(caption)
 
+        # Сохраняем вопрос в историю диалога
+        add_message(chat_id, "user", question)
+
         await bot.send_chat_action(chat_id=chat_id, action="typing")
         vision_answer = await generate_vision_response(
             question=question,
@@ -225,9 +278,61 @@ async def handle_photo(message: types.Message) -> None:
         # Сбрасываем pending вопрос (если был)
         clear_pending_question(chat_id)
 
+        # Сохраняем ответ ассистента в историю
+        add_message(chat_id, "assistant", vision_answer)
+
     except Exception as e:
         logger.error(f"Ошибка обработки фото: {e}")
         await message.answer("Произошла ошибка при обработке фото. Попробуйте позже.")
+
+
+async def cmd_save(message: types.Message) -> None:
+    """
+    Сохраняет последнюю пару вопрос/ответ и фото (если есть) в журнал.
+    """
+    chat_id = message.chat.id
+    last = get_last_photo(chat_id)
+    # Берём последние тексты из оперативной памяти диалога
+    history = get_dialog_history(chat_id, max_messages=2)
+    question = None
+    answer = None
+    for msg in reversed(history):
+        if msg["role"] == "assistant" and answer is None:
+            answer = msg["content"]
+        elif msg["role"] == "user" and question is None:
+            question = msg["content"]
+    media_path = last.get("path") if last else None
+    try:
+        entry_id = save_entry(chat_id, question, answer, media_path=media_path)
+        await message.answer(f"Сохранено в журнал (ID {entry_id}).")
+    except Exception as e:
+        logger.error(f"Ошибка сохранения в журнал: {e}")
+        await message.answer("Не удалось сохранить запись в журнал.")
+
+
+async def cmd_journal(message: types.Message) -> None:
+    """
+    Показывает последние записи журнала с пагинацией: /journal [page]
+    """
+    chat_id = message.chat.id
+    parts = (message.text or "").split()
+    page = 1
+    if len(parts) > 1 and parts[1].isdigit():
+        page = int(parts[1])
+    try:
+        entries, total_pages = list_entries(chat_id, page=page, page_size=5)
+        if not entries:
+            await message.answer("Журнал пуст.")
+            return
+        lines = [f"Страница {page}/{total_pages}"]
+        for e in entries:
+            lines.append(
+                f"#{e['id']} • {e['created_at']}\nQ: {e.get('question_text') or '-'}\nA: {e.get('answer_text') or '-'}\nМедиа: {e.get('media_count',0)}\n"
+            )
+        await message.answer("\n".join(lines))
+    except Exception as e:
+        logger.error(f"Ошибка чтения журнала: {e}")
+        await message.answer("Не удалось получить записи журнала.")
 
 
 async def handle_image_document(message: types.Message) -> None:
@@ -261,8 +366,15 @@ async def handle_image_document(message: types.Message) -> None:
         mime_type = getattr(doc, "mime_type", "image/jpeg") or "image/jpeg"
         set_last_photo(chat_id, image_b64, mime_type, str(save_path))
 
+        pending = get_pending_question(chat_id)
         caption = message.caption or ""
-        question = build_vision_question(caption)
+        if pending:
+            question = pending
+        else:
+            question = build_vision_question(caption)
+
+        # Сохраняем вопрос в историю
+        add_message(chat_id, "user", question)
 
         await bot.send_chat_action(chat_id=chat_id, action="typing")
         vision_answer = await generate_vision_response(
@@ -277,6 +389,12 @@ async def handle_image_document(message: types.Message) -> None:
 
         await message.answer(vision_answer, parse_mode="HTML")
         logger.info(f"Отправлен Vision-ответ (document) пользователю {user_id}")
+
+        # Сбрасываем pending вопрос (если был)
+        clear_pending_question(chat_id)
+
+        # Сохраняем ответ ассистента в историю
+        add_message(chat_id, "assistant", vision_answer)
 
     except Exception as e:
         logger.error(f"Ошибка обработки image-document: {e}")

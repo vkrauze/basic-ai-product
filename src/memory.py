@@ -3,10 +3,11 @@
 """
 Функции для работы с памятью диалогов
 """
-from typing import Dict, List, Any, Optional, Set
+from typing import Dict, List, Any, Optional, Set, Tuple
 import logging
 import datetime
 import os
+import sqlite3
 
 # Настройка логирования
 logging.basicConfig(level=logging.INFO)
@@ -24,6 +25,161 @@ last_photo_by_chat: Dict[int, Dict[str, Any]] = {}
 
 # Последний ожидающийся текстовый вопрос для следующего фото
 pending_question_by_chat: Dict[int, Dict[str, Any]] = {}
+
+# Путь к БД журнала
+_journal_db_path: Optional[str] = None
+
+def _connect() -> sqlite3.Connection:
+    if not _journal_db_path:
+        raise RuntimeError("Журнал не инициализирован: отсутствует путь к БД")
+    conn = sqlite3.connect(_journal_db_path)
+    conn.row_factory = sqlite3.Row
+    # Включаем внешние ключи для каскадного удаления
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+    except Exception:
+        pass
+    return conn
+
+def init_journal(db_path: str) -> None:
+    """
+    Инициализирует БД журнала: создаёт таблицы, если их нет.
+    """
+    global _journal_db_path
+    _journal_db_path = db_path
+    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+    with _connect() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                question_text TEXT,
+                answer_text TEXT,
+                created_at TEXT NOT NULL,
+                latitude REAL,
+                longitude REAL
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS media (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                entry_id INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(entry_id) REFERENCES entries(id) ON DELETE CASCADE
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS locations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                entry_id INTEGER NOT NULL,
+                latitude REAL,
+                longitude REAL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(entry_id) REFERENCES entries(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.commit()
+    logger.info(f"Журнал инициализирован: {db_path}")
+
+def save_entry(
+    chat_id: int,
+    question_text: Optional[str],
+    answer_text: Optional[str],
+    media_path: Optional[str] = None,
+    media_type: str = "photo",
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
+) -> int:
+    """
+    Сохраняет запись журнала и, при наличии, медиа и координаты. Возвращает ID записи.
+    """
+    created_at = datetime.datetime.now().isoformat()
+    with _connect() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO entries(chat_id, question_text, answer_text, created_at, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?)",
+            (chat_id, question_text, answer_text, created_at, latitude, longitude),
+        )
+        entry_id = cur.lastrowid
+        if media_path:
+            cur.execute(
+                "INSERT INTO media(entry_id, type, file_path, created_at) VALUES (?, ?, ?, ?)",
+                (entry_id, media_type, media_path, created_at),
+            )
+        if latitude is not None and longitude is not None:
+            cur.execute(
+                "INSERT INTO locations(entry_id, latitude, longitude, created_at) VALUES (?, ?, ?, ?)",
+                (entry_id, latitude, longitude, created_at),
+            )
+        conn.commit()
+        logger.info(f"Журнал: сохранена запись {entry_id} для чата {chat_id}")
+        return int(entry_id)
+
+def list_entries(
+    chat_id: int,
+    page: int = 1,
+    page_size: int = 5,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """
+    Возвращает список записей и общее число страниц.
+    """
+    offset = max(0, (page - 1) * page_size)
+    with _connect() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) AS cnt FROM entries WHERE chat_id=?", (chat_id,))
+        total = int(cur.fetchone()[0])
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        cur.execute(
+            """
+            SELECT e.id, e.created_at, e.question_text, e.answer_text,
+                   (SELECT COUNT(1) FROM media m WHERE m.entry_id=e.id) AS media_count
+            FROM entries e
+            WHERE e.chat_id=?
+            ORDER BY e.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (chat_id, page_size, offset),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    return rows, total_pages
+
+def get_entry_media(entry_id: int) -> List[Dict[str, Any]]:
+    with _connect() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, type, file_path, created_at FROM media WHERE entry_id=? ORDER BY id",
+            (entry_id,),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+def clear_journal(chat_id: Optional[int] = None) -> int:
+    """
+    Очищает журнал полностью или для указанного чата. Возвращает число удалённых записей.
+    """
+    with _connect() as conn:
+        cur = conn.cursor()
+        if chat_id is None:
+            # Удаляем все записи; каскадно удалятся media/locations
+            cur.execute("SELECT COUNT(*) FROM entries")
+            total = int(cur.fetchone()[0])
+            cur.execute("DELETE FROM entries")
+            conn.commit()
+            return total
+        else:
+            cur.execute("SELECT COUNT(*) FROM entries WHERE chat_id=?", (chat_id,))
+            cnt = int(cur.fetchone()[0])
+            cur.execute("DELETE FROM entries WHERE chat_id=?", (chat_id,))
+            conn.commit()
+            return cnt
 
 def add_message(chat_id: int, role: str, content: str) -> None:
     """

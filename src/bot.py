@@ -20,6 +20,9 @@ from src.memory import (
     set_last_photo,
     get_last_photo,
     clear_last_photo,
+    set_pending_question,
+    get_pending_question,
+    clear_pending_question,
 )
 from src.scenarios import handle_start_command, handle_service_inquiry, detect_service_type
 
@@ -99,6 +102,10 @@ async def echo(message: types.Message) -> None:
             add_message(chat_id, "assistant", vision_answer)
             clear_last_photo(chat_id)
             return
+
+    # Если пользователь заранее сообщил, что пришлет фото — запоминаем вопрос
+    if user_text.strip():
+        set_pending_question(chat_id, user_text.strip())
     
     # Отправляем индикатор набора текста
     await bot.send_chat_action(chat_id=chat_id, action="typing")
@@ -192,9 +199,13 @@ async def handle_photo(message: types.Message) -> None:
         # Запоминаем фото для возможного последующего текстового вопроса
         set_last_photo(chat_id, image_b64, "image/jpeg", str(save_path))
 
-        # Вопрос для Vision на основе подписей/сценариев
+        # Вопрос: либо из pending_question, либо из подписи, либо общий
+        pending = get_pending_question(chat_id)
         caption = message.caption or ""
-        question = build_vision_question(caption)
+        if pending:
+            question = pending
+        else:
+            question = build_vision_question(caption)
 
         await bot.send_chat_action(chat_id=chat_id, action="typing")
         vision_answer = await generate_vision_response(
@@ -210,6 +221,9 @@ async def handle_photo(message: types.Message) -> None:
         # Отправляем ответ
         await message.answer(vision_answer, parse_mode="HTML")
         logger.info(f"Отправлен Vision-ответ пользователю {user_id}")
+
+        # Сбрасываем pending вопрос (если был)
+        clear_pending_question(chat_id)
 
     except Exception as e:
         logger.error(f"Ошибка обработки фото: {e}")

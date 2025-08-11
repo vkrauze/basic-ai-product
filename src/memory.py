@@ -22,6 +22,9 @@ first_bot_message_sent: Set[int] = set()
 # Последнее фото по чату для связывания с последующим вопросом
 last_photo_by_chat: Dict[int, Dict[str, Any]] = {}
 
+# Последний ожидающийся текстовый вопрос для следующего фото
+pending_question_by_chat: Dict[int, Dict[str, Any]] = {}
+
 def add_message(chat_id: int, role: str, content: str) -> None:
     """
     Добавляет сообщение в историю диалога
@@ -172,3 +175,33 @@ def clear_last_photo(chat_id: int) -> None:
                 logger.warning(f"Не удалось удалить файл {path} при очистке: {e}")
         last_photo_by_chat.pop(chat_id, None)
         logger.info(f"Очищено последнее фото для чата {chat_id}")
+
+def set_pending_question(chat_id: int, question_text: str) -> None:
+    """
+    Сохраняет последний текстовый вопрос пользователя для использования с ближайшим фото.
+    """
+    pending_question_by_chat[chat_id] = {
+        "text": question_text,
+        "timestamp": datetime.datetime.now().timestamp(),
+    }
+    logger.debug(f"Сохранен ожидающийся вопрос для чата {chat_id}")
+
+def get_pending_question(chat_id: int, max_age_seconds: int = 300) -> Optional[str]:
+    """
+    Возвращает ожидающийся вопрос, если он не старше max_age_seconds.
+    """
+    info = pending_question_by_chat.get(chat_id)
+    if not info:
+        return None
+    ts = info.get("timestamp", 0)
+    if (datetime.datetime.now().timestamp() - ts) <= max_age_seconds:
+        return info.get("text") or None
+    return None
+
+def clear_pending_question(chat_id: int) -> None:
+    """
+    Очищает сохраненный ожидающийся вопрос.
+    """
+    if chat_id in pending_question_by_chat:
+        pending_question_by_chat.pop(chat_id, None)
+        logger.debug(f"Очищен ожидающийся вопрос для чата {chat_id}")

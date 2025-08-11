@@ -4,6 +4,9 @@ setup:
 	uv venv --clear
 	uv pip install -e .
 
+setup-local-asr:
+	uv pip install -e .[asr-local]
+
 run:
 	.\.venv\Scripts\python src/main.py
 

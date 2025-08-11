@@ -16,5 +16,10 @@ dependencies = [
     "pytest-mock>=3.10.0",
 ]
 
+[project.optional-dependencies]
+asr-local = [
+    "faster-whisper>=1.0.0",
+]
+
 [tool.setuptools]
 packages = ["src"]

@@ -106,7 +106,7 @@ async def generate_vision_response(
         logger.error("LLM клиент не инициализирован")
         return None
 
-    vision_model = model or os.getenv("VISION_MODEL", "openai/gpt-4o-mini")
+    vision_model = model or os.getenv("VISION_MODEL", "meta-llama/llama-3.2-11b-vision-instruct:free")
 
     try:
         start_ts = time.monotonic()

@@ -313,6 +313,23 @@ async def handle_voice(message: types.Message) -> None:
             await message.answer("Не удалось распознать голос. Отправьте текст или попробуйте еще раз.")
             return
 
+        # Если есть свежее фото — отвечаем по фото + голосовому вопросу
+        last_photo = get_last_photo(chat_id)
+        if last_photo and text.strip():
+            vision_answer = await generate_vision_response(
+                question=text.strip(),
+                image_base64=last_photo.get("image_base64", ""),
+                mime_type=last_photo.get("mime_type", "image/jpeg"),
+            )
+            if vision_answer:
+                from src.scenarios import add_clickable_links
+                formatted = add_clickable_links(vision_answer)
+                await message.answer(formatted, parse_mode="HTML")
+                add_message(chat_id, "user", text)
+                add_message(chat_id, "assistant", vision_answer)
+                clear_last_photo(chat_id)
+                return
+
         # Обрабатываем как обычный текст
         from src.scenarios import add_clickable_links
         add_message(chat_id, "user", text)

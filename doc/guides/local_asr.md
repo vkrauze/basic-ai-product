@@ -14,9 +14,13 @@
      - В консоли администратора: `choco install ffmpeg -y`
    - Либо скачайте сборку: https://www.gyan.dev/ffmpeg/builds/ и добавьте `bin` в PATH
 
-2) Установите Python-зависимость:
+2) Установите Python-зависимость (опциональный extra asr-local):
 ```
-pip install faster-whisper
+# через uv
+uv pip install -e .[asr-local]
+
+# или через pip
+python -m pip install -e .[asr-local]
 ```
 
 ### Настройки .env

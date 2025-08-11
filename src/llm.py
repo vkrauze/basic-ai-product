@@ -7,7 +7,9 @@ from typing import Dict, List, Any, Optional
 import os
 import logging
 import json
+import time
 from openai import OpenAI
+from io import BytesIO
 import base64
 
 # Настройка логирования
@@ -107,13 +109,43 @@ async def generate_vision_response(
     vision_model = model or os.getenv("VISION_MODEL", "openai/gpt-4o-mini")
 
     try:
-        logger.info(f"Запрос к Vision LLM: модель={vision_model}, температура={temperature}")
+        start_ts = time.monotonic()
+        question_preview = (question or "").strip()
+        if len(question_preview) > 120:
+            question_preview = question_preview[:117] + "..."
+        logger.info(
+            "Vision request | model=%s | temp=%.2f | mime=%s | img_b64_len=%d | question=\"%s\"",
+            vision_model,
+            temperature,
+            mime_type,
+            len(image_base64 or ""),
+            question_preview,
+        )
 
         data_url = f"data:{mime_type};base64,{image_base64}"
+
+        # Загружаем системный промпт и добавляем правила Vision
+        try:
+            from src.prompts import load_system_prompt
+            base_system = load_system_prompt() or "Ты SnapSplain: отвечай кратко и по делу."
+        except Exception:
+            base_system = "Ты SnapSplain: отвечай кратко и по делу."
+        vision_rules = (
+            "Правила Vision: отвечай только по тому, что видно на фото; "
+            "не выдумывай детали; если не уверен — скажи, что не уверен; "
+            "сначала мысленно определи класс сцены: улица/здание/объект/блюдо; "
+            "упоминай еду и кулинарию только если на фото действительно блюдо; "
+            "ответ — 1–2 предложения, без списков."
+        )
+        system_content = f"{base_system}\n\n{vision_rules}"
 
         response = client.chat.completions.create(
             model=vision_model,
             messages=[
+                {
+                    "role": "system",
+                    "content": system_content,
+                },
                 {
                     "role": "user",
                     "content": [
@@ -127,9 +159,74 @@ async def generate_vision_response(
         )
 
         result = response.choices[0].message.content
-        logger.info(f"Получен ответ от Vision LLM ({len(result)} символов)")
+        duration_s = time.monotonic() - start_ts
+        logger.info(
+            "Vision response | chars=%d | duration=%.2fs",
+            len(result or ""),
+            duration_s,
+        )
         logger.debug(f"Ответ: {result}")
         return result
     except Exception as e:
         logger.error(f"Ошибка при запросе к Vision LLM: {e}")
+        return None
+
+
+async def transcribe_audio(
+    audio_bytes: bytes,
+    mime_type: str = "audio/ogg",
+    filename: str = "audio.ogg",
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Транскрибирует аудио в текст с использованием облачного ASR (Groq/OpenAI).
+
+    Args:
+        audio_bytes: Сырые байты аудиофайла
+        mime_type: MIME-тип аудио
+        filename: Имя файла для передачи SDK
+        provider: Провайдер ASR (groq|openai). По умолчанию из ASR_PROVIDER
+        model: Имя модели. По умолчанию из ASR_MODEL
+
+    Returns:
+        Распознанный текст или None в случае ошибки
+    """
+    asr_provider = (provider or os.getenv("ASR_PROVIDER", "groq")).lower()
+    asr_model = model or os.getenv("ASR_MODEL", ("distil-whisper-large-v3" if asr_provider == "groq" else "whisper-1"))
+
+    try:
+        if asr_provider == "groq":
+            api_key = os.getenv("GROQ_API_KEY")
+            if not api_key:
+                logger.error("GROQ_API_KEY не задан для ASR_PROVIDER=groq")
+                return None
+            asr_client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
+        elif asr_provider == "openai":
+            api_key = os.getenv("OPENAI_API_KEY")
+            if not api_key:
+                logger.error("OPENAI_API_KEY не задан для ASR_PROVIDER=openai")
+                return None
+            asr_client = OpenAI(api_key=api_key)
+        else:
+            logger.error(f"Неизвестный ASR_PROVIDER: {asr_provider}")
+            return None
+
+        buffer = BytesIO(audio_bytes)
+        buffer.name = filename
+
+        logger.info(f"ASR запрос: provider={asr_provider}, model={asr_model}, mime={mime_type}")
+        result = asr_client.audio.transcriptions.create(
+            model=asr_model,
+            file=buffer,
+        )
+
+        text = getattr(result, "text", None) or (result.get("text") if isinstance(result, dict) else None)
+        if not text:
+            logger.error("ASR вернул пустой результат")
+            return None
+        logger.info(f"ASR распознал {len(text)} символов")
+        return text
+    except Exception as e:
+        logger.error(f"Ошибка при ASR-транскрибации: {e}")
         return None

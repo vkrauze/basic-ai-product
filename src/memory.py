@@ -6,6 +6,7 @@
 from typing import Dict, List, Any, Optional, Set
 import logging
 import datetime
+import os
 
 # Настройка логирования
 logging.basicConfig(level=logging.INFO)
@@ -17,6 +18,9 @@ dialogs = {}
 
 # Множество для отслеживания чатов, где уже было первое сообщение от бота
 first_bot_message_sent: Set[int] = set()
+
+# Последнее фото по чату для связывания с последующим вопросом
+last_photo_by_chat: Dict[int, Dict[str, Any]] = {}
 
 def add_message(chat_id: int, role: str, content: str) -> None:
     """
@@ -118,3 +122,53 @@ def is_first_bot_message(chat_id: int) -> bool:
         True, если это первое сообщение от бота, иначе False
     """
     return chat_id not in first_bot_message_sent
+
+def set_last_photo(chat_id: int, image_base64: str, mime_type: str, path: str) -> None:
+    """
+    Сохраняет информацию о последнем фото для чата (для последующего текстового вопроса).
+    """
+    # Удаляем предыдущее сохраненное фото этого чата, если оно существует и отличается
+    previous = last_photo_by_chat.get(chat_id)
+    if previous:
+        prev_path = previous.get("path")
+        if prev_path and prev_path != path and os.path.isfile(prev_path):
+            try:
+                os.remove(prev_path)
+                logger.info(f"Удалено предыдущее фото для чата {chat_id}: {prev_path}")
+            except Exception as e:
+                logger.warning(f"Не удалось удалить предыдущее фото {prev_path}: {e}")
+
+    last_photo_by_chat[chat_id] = {
+        "image_base64": image_base64,
+        "mime_type": mime_type,
+        "path": path,
+        "timestamp": datetime.datetime.now().timestamp(),
+    }
+    logger.info(f"Сохранено последнее фото для чата {chat_id}: {path}")
+
+def get_last_photo(chat_id: int, max_age_seconds: int = 300) -> Optional[Dict[str, Any]]:
+    """
+    Возвращает сведения о последнем фото, если оно не старше max_age_seconds.
+    """
+    info = last_photo_by_chat.get(chat_id)
+    if not info:
+        return None
+    ts = info.get("timestamp", 0)
+    age_ok = (datetime.datetime.now().timestamp() - ts) <= max_age_seconds
+    return info if age_ok else None
+
+def clear_last_photo(chat_id: int) -> None:
+    """
+    Очищает сохраненное последнее фото для чата.
+    """
+    if chat_id in last_photo_by_chat:
+        info = last_photo_by_chat.get(chat_id)
+        path = info.get("path") if info else None
+        if path and os.path.isfile(path):
+            try:
+                os.remove(path)
+                logger.info(f"Удалено сохраненное фото при очистке для чата {chat_id}: {path}")
+            except Exception as e:
+                logger.warning(f"Не удалось удалить файл {path} при очистке: {e}")
+        last_photo_by_chat.pop(chat_id, None)
+        logger.info(f"Очищено последнее фото для чата {chat_id}")

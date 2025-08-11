@@ -11,10 +11,16 @@ import os
 from pathlib import Path
 from io import BytesIO
 
-from src.llm import generate_response, generate_vision_response
+from src.llm import generate_response, generate_vision_response, transcribe_audio
 from src.scenarios import build_vision_question
 from src.prompts import create_messages_for_llm
-from src.memory import add_message, clear_dialog_history
+from src.memory import (
+    add_message,
+    clear_dialog_history,
+    set_last_photo,
+    get_last_photo,
+    clear_last_photo,
+)
 from src.scenarios import handle_start_command, handle_service_inquiry, detect_service_type
 
 # Настройка логирования
@@ -57,14 +63,42 @@ async def echo(message: types.Message) -> None:
     user_id = message.from_user.id
     chat_id = message.chat.id
     
+    # Обработка голосовых
+    if getattr(message, "voice", None):
+        await handle_voice(message)
+        return
+
     # Обработка фото
     if getattr(message, "photo", None):
         await handle_photo(message)
+        return
+
+    # Обработка изображений, отправленных как файл (document)
+    if getattr(message, "document", None) and getattr(message.document, "mime_type", "").startswith("image/"):
+        await handle_image_document(message)
         return
     
     user_text = message.text or ""
     
     logger.info(f"Пользователь {user_id} отправил сообщение: {user_text}")
+
+    # Если недавно было фото — используем его вместе с вопросом
+    last_photo = get_last_photo(chat_id)
+    if last_photo and user_text.strip():
+        await bot.send_chat_action(chat_id=chat_id, action="typing")
+        vision_answer = await generate_vision_response(
+            question=user_text.strip(),
+            image_base64=last_photo.get("image_base64", ""),
+            mime_type=last_photo.get("mime_type", "image/jpeg"),
+        )
+        if vision_answer:
+            from src.scenarios import add_clickable_links
+            formatted = add_clickable_links(vision_answer)
+            await message.answer(formatted, parse_mode="HTML")
+            add_message(chat_id, "user", user_text)
+            add_message(chat_id, "assistant", vision_answer)
+            clear_last_photo(chat_id)
+            return
     
     # Отправляем индикатор набора текста
     await bot.send_chat_action(chat_id=chat_id, action="typing")
@@ -81,11 +115,11 @@ async def echo(message: types.Message) -> None:
         # Сохраняем сообщение пользователя в историю
         add_message(chat_id, "user", user_text)
         
-        # Создаем сообщения для LLM (без передачи chat_id для совместимости с тестами)
-        messages = create_messages_for_llm(user_text)
+        # Создаем сообщения для LLM с учетом истории чата
+        messages = create_messages_for_llm(user_text, chat_id)
         
         # Получаем ответ от LLM
-        response = await generate_response(messages)
+        response = await generate_response(messages, temperature=0.3)
         
         if response:
             # Добавляем кликабельные ссылки в ответ
@@ -153,6 +187,10 @@ async def handle_photo(message: types.Message) -> None:
         save_path = Path(media_dir) / filename
         with open(save_path, "wb") as f:
             f.write(image_bytes)
+        logger.info(f"Фото сохранено: {save_path}")
+
+        # Запоминаем фото для возможного последующего текстового вопроса
+        set_last_photo(chat_id, image_b64, "image/jpeg", str(save_path))
 
         # Вопрос для Vision на основе подписей/сценариев
         caption = message.caption or ""
@@ -176,3 +214,102 @@ async def handle_photo(message: types.Message) -> None:
     except Exception as e:
         logger.error(f"Ошибка обработки фото: {e}")
         await message.answer("Произошла ошибка при обработке фото. Попробуйте позже.")
+
+
+async def handle_image_document(message: types.Message) -> None:
+    """
+    Обработчик изображений, отправленных как document (image/*).
+    Сохраняет файл, запоминает как последнее фото, запускает Vision.
+    """
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+
+    try:
+        doc = message.document
+        file = await bot.get_file(doc.file_id)
+
+        buffer = BytesIO()
+        await bot.download(file, destination=buffer)
+        image_bytes = buffer.getvalue()
+
+        import base64
+        image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+
+        media_dir = os.getenv("MEDIA_DIR", "media")
+        Path(media_dir).mkdir(parents=True, exist_ok=True)
+        ext = Path(file.file_path).suffix or ""
+        filename = f"{doc.file_id}{ext or '.bin'}"
+        save_path = Path(media_dir) / filename
+        with open(save_path, "wb") as f:
+            f.write(image_bytes)
+        logger.info(f"Документ-изображение сохранено: {save_path}")
+
+        mime_type = getattr(doc, "mime_type", "image/jpeg") or "image/jpeg"
+        set_last_photo(chat_id, image_b64, mime_type, str(save_path))
+
+        caption = message.caption or ""
+        question = build_vision_question(caption)
+
+        await bot.send_chat_action(chat_id=chat_id, action="typing")
+        vision_answer = await generate_vision_response(
+            question=question,
+            image_base64=image_b64,
+            mime_type=mime_type,
+        )
+
+        if not vision_answer:
+            await message.answer("Не удалось распознать изображение (документ). Попробуйте другое фото.")
+            return
+
+        await message.answer(vision_answer, parse_mode="HTML")
+        logger.info(f"Отправлен Vision-ответ (document) пользователю {user_id}")
+
+    except Exception as e:
+        logger.error(f"Ошибка обработки image-document: {e}")
+        await message.answer("Произошла ошибка при обработке файла-изображения. Попробуйте позже.")
+
+
+async def handle_voice(message: types.Message) -> None:
+    """
+    Обработчик голосовых сообщений: распознает речь и отвечает как на текстовое сообщение.
+    """
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+
+    try:
+        voice = message.voice
+        if not voice:
+            await message.answer("Не удалось получить голосовое сообщение.")
+            return
+
+        file = await bot.get_file(voice.file_id)
+        from io import BytesIO
+        buffer = BytesIO()
+        await bot.download(file, destination=buffer)
+        audio_bytes = buffer.getvalue()
+
+        await bot.send_chat_action(chat_id=chat_id, action="typing")
+        text = await transcribe_audio(
+            audio_bytes=audio_bytes,
+            mime_type="audio/ogg",
+            filename="voice.ogg",
+        )
+
+        if not text:
+            await message.answer("Не удалось распознать голос. Отправьте текст или попробуйте еще раз.")
+            return
+
+        # Обрабатываем как обычный текст
+        from src.scenarios import add_clickable_links
+        add_message(chat_id, "user", text)
+        messages = create_messages_for_llm(text, chat_id)
+        response = await generate_response(messages, temperature=0.3)
+        if response:
+            formatted = add_clickable_links(response)
+            await message.answer(formatted, parse_mode="HTML")
+            add_message(chat_id, "assistant", response)
+        else:
+            await message.answer("Произошла ошибка при генерации ответа.")
+    except Exception as e:
+        logger.error(f"Ошибка обработки голосового: {e}")
+        await message.answer("Произошла ошибка при обработке голосового. Попробуйте позже.")

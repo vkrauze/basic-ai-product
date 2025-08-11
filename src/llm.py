@@ -193,15 +193,62 @@ async def transcribe_audio(
         Распознанный текст или None в случае ошибки
     """
     asr_provider = (provider or os.getenv("ASR_PROVIDER", "groq")).lower()
-    asr_model = model or os.getenv("ASR_MODEL", ("distil-whisper-large-v3" if asr_provider == "groq" else "whisper-1"))
+    # Выбираем модель по провайдеру, игнорируя пустые значения в .env
+    if asr_provider == "local":
+        asr_model = model or os.getenv("ASR_LOCAL_MODEL") or "small"
+    elif asr_provider == "groq":
+        asr_model = model or os.getenv("ASR_MODEL") or "whisper-large-v3"
+    elif asr_provider == "openai":
+        asr_model = model or os.getenv("ASR_MODEL") or "whisper-1"
+    else:
+        asr_model = model or os.getenv("ASR_MODEL") or "whisper-1"
 
     try:
-        if asr_provider == "groq":
+        if asr_provider == "local":
+            # Локальная транскрибация с помощью faster-whisper
+            try:
+                import tempfile
+                from faster_whisper import WhisperModel  # type: ignore
+            except Exception as e:
+                logger.error("faster-whisper не установлен: %s", e)
+                logger.error("Установите: pip install faster-whisper и ffmpeg в систему")
+                return None
+
+            device = os.getenv("ASR_LOCAL_DEVICE", "cpu")
+            compute_type = os.getenv("ASR_LOCAL_COMPUTE", "int8")
+
+            # Сохраняем во временный файл (faster-whisper ожидает путь)
+            with tempfile.NamedTemporaryFile(suffix=filename.split('.')[-1].join(['.', '']), delete=False) as tmp:
+                tmp.write(audio_bytes)
+                tmp_path = tmp.name
+
+            try:
+                logger.info("ASR(local) запуск: model=%s device=%s compute=%s", asr_model, device, compute_type)
+                wmodel = WhisperModel(asr_model, device=device, compute_type=compute_type)
+                segments, info = wmodel.transcribe(tmp_path, beam_size=1)
+                text_parts = [seg.text for seg in segments]
+                text = " ".join(p.strip() for p in text_parts if p and p.strip())
+                if not text:
+                    logger.error("ASR(local) вернул пустой результат")
+                    return None
+                logger.info("ASR(local) распознал %d символов", len(text))
+                return text
+            except Exception as e:
+                logger.error("Ошибка ASR(local): %s", e)
+                return None
+            finally:
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+
+        elif asr_provider == "groq":
             api_key = os.getenv("GROQ_API_KEY")
             if not api_key:
                 logger.error("GROQ_API_KEY не задан для ASR_PROVIDER=groq")
                 return None
-            asr_client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
+            # Некоторые конфигурации требуют завершающий слэш в base_url
+            asr_client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1/")
         elif asr_provider == "openai":
             api_key = os.getenv("OPENAI_API_KEY")
             if not api_key:

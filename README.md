@@ -7,7 +7,9 @@
 1. Python 3.9 или выше
 2. Установленный uv (`pip install uv`)
 3. Токен Telegram-бота (см. [инструкцию по созданию бота](doc/guides/botfather.md))
-4. Для голосовых/ASR: ключ провайдера Groq — см. `doc/guides/groq.md`
+4. Для голосовых/ASR:
+   - Локально (без VPN): установить `ASR_PROVIDER=local` (см. `doc/guides/local_asr.md`)
+   - Облако (Groq): `ASR_PROVIDER=groq` и `GROQ_API_KEY` (см. `doc/guides/groq.md`)
 
 ### Установка
 

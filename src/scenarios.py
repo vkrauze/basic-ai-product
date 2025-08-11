@@ -230,3 +230,16 @@ def add_clickable_links(text: str) -> str:
         return text
     
     return final_result
+
+
+def build_vision_question(caption: str | None) -> str:
+    """
+    Формирует краткий вопрос для Vision модели на основе подписи к фото.
+    """
+    caption = (caption or "").strip()
+    if caption:
+        return (
+            f"Пользователь прислал фото с подписью: '{caption}'. "
+            "Кратко и по делу ответь: что на фото, ключевые детали, без списков, 1-2 предложения."
+        )
+    return "Кратко и по делу: что на фото и что важно знать? Без списков, 1-2 предложения."

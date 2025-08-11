@@ -7,8 +7,12 @@ from typing import Dict, Any
 import logging
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
+import os
+from pathlib import Path
+from io import BytesIO
 
-from src.llm import generate_response
+from src.llm import generate_response, generate_vision_response
+from src.scenarios import build_vision_question
 from src.prompts import create_messages_for_llm
 from src.memory import add_message, clear_dialog_history
 from src.scenarios import handle_start_command, handle_service_inquiry, detect_service_type
@@ -48,11 +52,17 @@ async def cmd_start(message: types.Message) -> None:
 
 async def echo(message: types.Message) -> None:
     """
-    Обработчик всех текстовых сообщений
+    Обработчик входящих сообщений: текст и фото
     """
     user_id = message.from_user.id
     chat_id = message.chat.id
-    user_text = message.text
+    
+    # Обработка фото
+    if getattr(message, "photo", None):
+        await handle_photo(message)
+        return
+    
+    user_text = message.text or ""
     
     logger.info(f"Пользователь {user_id} отправил сообщение: {user_text}")
     
@@ -111,3 +121,58 @@ async def start_polling() -> None:
     
     logger.info("Запуск бота в режиме polling")
     await dp.start_polling(bot)
+
+
+async def handle_photo(message: types.Message) -> None:
+    """
+    Обработчик фотографий: принимает фото, вызывает Vision LLM и отвечает кратким описанием.
+    """
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+
+    try:
+        # Берем фото максимального размера
+        photo = message.photo[-1]
+        file = await bot.get_file(photo.file_id)
+
+        # Скачиваем байты (aiogram v3)
+        buffer = BytesIO()
+        await bot.download(file, destination=buffer)
+        image_bytes = buffer.getvalue()
+
+        # Кодируем в base64
+        import base64
+        image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+
+        # Сохраняем фото на диск
+        media_dir = os.getenv("MEDIA_DIR", "media")
+        Path(media_dir).mkdir(parents=True, exist_ok=True)
+        # Определяем расширение по пути файла Telegram
+        ext = Path(file.file_path).suffix or ".jpg"
+        filename = f"{photo.file_id}{ext}"
+        save_path = Path(media_dir) / filename
+        with open(save_path, "wb") as f:
+            f.write(image_bytes)
+
+        # Вопрос для Vision на основе подписей/сценариев
+        caption = message.caption or ""
+        question = build_vision_question(caption)
+
+        await bot.send_chat_action(chat_id=chat_id, action="typing")
+        vision_answer = await generate_vision_response(
+            question=question,
+            image_base64=image_b64,
+            mime_type="image/jpeg",
+        )
+
+        if not vision_answer:
+            await message.answer("Не удалось распознать изображение. Попробуйте другое фото.")
+            return
+
+        # Отправляем ответ
+        await message.answer(vision_answer, parse_mode="HTML")
+        logger.info(f"Отправлен Vision-ответ пользователю {user_id}")
+
+    except Exception as e:
+        logger.error(f"Ошибка обработки фото: {e}")
+        await message.answer("Произошла ошибка при обработке фото. Попробуйте позже.")

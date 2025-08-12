@@ -11,6 +11,7 @@ import time
 from openai import OpenAI
 from io import BytesIO
 import base64
+import httpx
 
 # Настройка логирования
 logging.basicConfig(level=logging.INFO)
@@ -52,6 +53,36 @@ async def generate_response(
     Returns:
         Текст ответа или None в случае ошибки
     """
+    # Поддержка локального провайдера (Ollama)
+    llm_provider = os.getenv("LLM_PROVIDER", "cloud").lower()
+    if llm_provider == "local":
+        try:
+            ollama_model = os.getenv("LLM_LOCAL_MODEL", "llama3.1:8b-instruct")
+            return _ollama_chat_text(messages, ollama_model, temperature, max_tokens)
+        except Exception as e:
+            logger.error(f"Ошибка локального LLM (Ollama): {e}")
+            return None
+
+    # Поддержка локального провайдера LM Studio (OpenAI-совместимый API)
+    if llm_provider == "lmstudio":
+        try:
+            base_url = os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234/v1").rstrip("/")
+            model_name = os.getenv("LLM_LMSTUDIO_MODEL") or os.getenv("LLM_LOCAL_MODEL") or "qwen2.5vl:7b"
+            lm_client = OpenAI(api_key=os.getenv("LMSTUDIO_API_KEY", "lm-studio"), base_url=base_url)
+            logger.info("LM Studio chat request: model=%s, messages=%d", model_name, len(messages))
+            response = lm_client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            result = response.choices[0].message.content
+            logger.info("LM Studio chat response: %d chars", len(result or ""))
+            return result
+        except Exception as e:
+            logger.error("Ошибка LM Studio LLM: %s", e)
+            return None
+
     if client is None:
         logger.error("LLM клиент не инициализирован")
         return None
@@ -102,6 +133,86 @@ async def generate_vision_response(
     Returns:
         Текст ответа или None в случае ошибки
     """
+    # Локальный Vision через Ollama
+    vision_provider = os.getenv("VISION_PROVIDER", "cloud").lower()
+    if vision_provider == "local":
+        try:
+            ollama_model = model or os.getenv("VISION_LOCAL_MODEL", "llama3.2-11b-vision")
+            return _ollama_chat_vision(
+                question=question,
+                image_base64=image_base64,
+                model=ollama_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        except Exception as e:
+            logger.error(f"Ошибка локального Vision (Ollama): {e}")
+            return None
+
+    if vision_provider == "lmstudio":
+        try:
+            base_url = os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234/v1").rstrip("/")
+            lm_client = OpenAI(api_key=os.getenv("LMSTUDIO_API_KEY", "lm-studio"), base_url=base_url)
+            vision_model = model or os.getenv("VISION_LMSTUDIO_MODEL") or os.getenv("VISION_LOCAL_MODEL") or "qwen2.5vl:7b"
+
+            start_ts = time.monotonic()
+            question_preview = (question or "").strip()
+            if len(question_preview) > 120:
+                question_preview = question_preview[:117] + "..."
+            logger.info(
+                "Vision(LM Studio) request | model=%s | temp=%.2f | mime=%s | img_b64_len=%d | question=\"%s\"",
+                vision_model,
+                temperature,
+                mime_type,
+                len(image_base64 or ""),
+                question_preview,
+            )
+
+            data_url = f"data:{mime_type};base64,{image_base64}"
+
+            try:
+                from src.prompts import load_system_prompt
+                base_system = load_system_prompt() or "Ты SnapSplain: отвечай кратко и по делу."
+            except Exception:
+                base_system = "Ты SnapSplain: отвечай кратко и по делу."
+            vision_rules = (
+                "Правила Vision: отвечай только по тому, что видно на фото; "
+                "не выдумывай детали; если не уверен — скажи, что не уверен; "
+                "сначала мысленно определи класс сцены: улица/здание/объект/блюдо; "
+                "упоминай еду и кулинарию только если на фото действительно блюдо; "
+                "ответ — 1–2 предложения, без списков."
+            )
+            system_content = f"{base_system}\n\n{vision_rules}"
+
+            response = lm_client.chat.completions.create(
+                model=vision_model,
+                messages=[
+                    {"role": "system", "content": system_content},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": question},
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                        ],
+                    },
+                ],
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+
+            result = response.choices[0].message.content
+            duration_s = time.monotonic() - start_ts
+            logger.info(
+                "Vision(LM Studio) response | chars=%d | duration=%.2fs",
+                len(result or ""),
+                duration_s,
+            )
+            logger.debug(f"Ответ: {result}")
+            return result
+        except Exception as e:
+            logger.error("Ошибка Vision LM Studio: %s", e)
+            return None
+
     if client is None:
         logger.error("LLM клиент не инициализирован")
         return None
@@ -170,6 +281,90 @@ async def generate_vision_response(
     except Exception as e:
         logger.error(f"Ошибка при запросе к Vision LLM: {e}")
         return None
+
+
+def _ollama_base_url() -> str:
+    return os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+
+
+def _ollama_chat_text(
+    openai_messages: List[Dict[str, str]],
+    model: str,
+    temperature: float,
+    max_tokens: int,
+) -> Optional[str]:
+    url = f"{_ollama_base_url()}/api/chat"
+    messages = [{"role": m.get("role", "user"), "content": m.get("content", "")} for m in openai_messages]
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "options": {"temperature": temperature, "num_predict": max_tokens},
+    }
+    logger.info(f"Ollama chat request: model={model}, messages={len(messages)}")
+    with httpx.Client(timeout=120) as client_http:
+        resp = client_http.post(url, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+    msg = data.get("message", {}) if isinstance(data, dict) else {}
+    content = msg.get("content") or (data.get("response") if isinstance(data, dict) else None)
+    if content:
+        logger.info(f"Ollama chat response: {len(content)} chars")
+        return content
+    return None
+
+
+def _ollama_chat_vision(
+    question: str,
+    image_base64: str,
+    model: str,
+    temperature: float = 0.2,
+    max_tokens: int = 400,
+) -> Optional[str]:
+    url = f"{_ollama_base_url()}/api/chat"
+    # Жесткие правила ответа для Vision локально (LLaVA и др.)
+    system_rules = (
+        "Отвечай строго на русском языке кириллицей. "
+        "Кратко опиши, что изображено на фото — одно короткое предложение. "
+        "Без списков, нумерации, маркеров, заголовков и двоеточий. "
+        "Только по видимому, без домыслов."
+    )
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": system_rules,
+            },
+            {
+                "role": "user",
+                "content": question,
+                "images": [image_base64],
+            },
+        ],
+        "stream": False,
+        "options": {
+            "temperature": temperature,
+            "num_predict": max_tokens,
+        },
+    }
+    logger.info(
+        "Ollama vision request: model=%s, img_b64_len=%d, temp=%.2f, max_tokens=%d",
+        model,
+        len(image_base64),
+        temperature,
+        max_tokens,
+    )
+    with httpx.Client(timeout=180) as client_http:
+        resp = client_http.post(url, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+    msg = data.get("message", {}) if isinstance(data, dict) else {}
+    content = msg.get("content") or (data.get("response") if isinstance(data, dict) else None)
+    if content:
+        logger.info(f"Ollama vision response: {len(content)} chars")
+        return content
+    return None
 
 
 async def transcribe_audio(

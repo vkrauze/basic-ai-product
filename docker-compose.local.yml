@@ -1,0 +1,53 @@
+version: "3.8"
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    restart: unless-stopped
+    # GPU: включите в Docker Desktop → Settings → Resources → GPU
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: [gpu]
+    ports:
+      - "11434:11434"
+    environment:
+      - OLLAMA_KEEP_ALIVE=1h
+      - OLLAMA_LOG=debug
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    volumes:
+      - ollama:/root/.ollama
+
+  llama3_instruct:
+    image: alpine:3.20
+    depends_on:
+      - ollama
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      'apk add --no-cache curl coreutils >/dev/null 2>&1 && \
+      /bin/sh -c "sleep 5" && \
+      curl -s -X POST http://ollama:11434/api/pull \
+        -H "Content-Type: application/json" \
+        -d "{\"name\":\"llama3:instruct\"}" || true'
+
+  qwen_vision:
+    image: alpine:3.20
+    depends_on:
+      - ollama
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      'apk add --no-cache curl coreutils >/dev/null 2>&1 && \
+      /bin/sh -c "sleep 5" && \
+      curl -s -X POST http://ollama:11434/api/pull \
+        -H "Content-Type: application/json" \
+        -d "{\"name\":\"qwen2.5vl:7b\"}" || true'
+
+volumes:
+  ollama:
+    driver: local
+

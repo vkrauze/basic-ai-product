@@ -1,3 +1,50 @@
+## Локальные модели (LLM / Vision) через Ollama
+
+### Установка Ollama
+1) Скачайте и установите Ollama: https://ollama.ai/
+2) Запустите сервис Ollama (он слушает по умолчанию http://127.0.0.1:11434)
+
+### Модели
+- Текст (LLM): `llama3:instruct`
+- Vision: `llama3.2-vision`
+
+Загрузка моделей (в терминале):
+```
+ollama pull llama3:instruct
+ollama pull llama3.2-vision
+```
+
+### Запуск через Docker Compose
+
+Есть облегчённый compose для локального запуска Ollama:
+
+```
+docker compose -f docker-compose.local.yml up -d
+```
+
+Далее загрузите модели внутрь контейнера (один из вариантов):
+
+```
+docker exec -it ollama ollama pull llama3.1:8b-instruct
+docker exec -it ollama ollama pull llama3.2-11b-vision
+```
+
+Модели сохраняются в томе и повторно не скачиваются при перезапуске.
+
+### Настройки .env
+```
+LLM_PROVIDER=local
+VISION_PROVIDER=local
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+LLM_LOCAL_MODEL=llama3:instruct
+VISION_LOCAL_MODEL=llama3.2-vision
+```
+
+### Примечания
+- Локальный ASR (транскрибация) настроен через faster-whisper (см. `doc/guides/local_asr.md`).
+- Для Vision отправляем base64 изображения; Ollama ожидает `images: [<base64>]` в сообщении.
+- Если нужен другой набор моделей — укажите соответствующие значения в `.env`.
+
 ## Локальная LLM (Windows): запуск через Ollama
 
 Этот гайд объясняет, как запустить SnapSplain с локальной LLM для приватности и офлайн-режима.

@@ -16,7 +16,7 @@
 | 10       | ✅     | 2025-08-11      | Обработка фото (Vision) |
 | 11       | ✅     | 2025-08-11      | Обработка аудио (ASR) |
 | 12       | ✅     | 2025-08-11      | Дневник (SQLite) + просмотр через меню Telegram |
-| 13       | ⬜     |                 | Локальная LLM через Ollama |
+| 13       | ✅     | 2025-08-12      | Локальные модели: LM Studio (LLM/Vision) и опционально Ollama/ASR |
 
 ## Итерация 1: Базовый Telegram-бот
 
@@ -118,9 +118,9 @@
 
 ## Итерация 13: Локальные модели (LLM / Vision / ASR)
 
-- [ ] Ввести провайдеры `LLM_PROVIDER`, `VISION_PROVIDER`, `ASR_PROVIDER` = local|cloud
-- [ ] Реализовать локальные клиенты (Ollama/faster-whisper/локальный Vision)
-- [ ] Добавить гайд `doc/guides/local_llm.md` и обновить `doc/guides/local_asr.md`
-- [ ] Переключение провайдеров и smoke-тест локальной генерации
+- [x] Ввести провайдеры `LLM_PROVIDER`, `VISION_PROVIDER`, `ASR_PROVIDER` = cloud | local | lmstudio
+- [x] Реализовать локальные клиенты: LM Studio (LLM/Vision), Ollama (опционально), faster-whisper (ASR)
+- [x] Обновить конфиги `.env` (`env.example`) под локальные провайдеры
+- [x] Переключение провайдеров и smoke-тест локальной генерации
 
  
